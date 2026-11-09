@@ -19,6 +19,7 @@ import 'models.dart';
 import 'moon.dart';
 import 'nox.dart';
 import 'pipeline.dart';
+import 'pointing.dart';
 import 'solver.dart';
 import 'strings.dart';
 import 'theme.dart';
@@ -1522,6 +1523,21 @@ class _LiveSkyScreenState extends State<LiveSkyScreen> {
       return;
     }
     setState(() => _captureBusy = true);
+    // 先把手机构型冻下来：这一刻镜头对着哪片天，就是解算器的先验。磁力计的
+    // 绝对指向通常几度以内，先验只用来「往哪儿找」，最终坐标仍由星点拟合定。
+    final basisAtCapture = _basis();
+    final SkyPrior? prior =
+        (basisAtCapture != null && _hasLocation)
+            ? priorFromLiveCamera(
+                basis: basisAtCapture,
+                latitudeDegrees: _latitude,
+                localSiderealDegrees: _sidereal,
+                centerRadiusDegrees: 5,
+              )
+            : null;
+    final priorNote = prior != null
+        ? null
+        : (basisAtCapture == null ? '姿态还没就绪，未使用指向先验' : '没有定位，未使用指向先验');
     state?.value = const _CaptureState(stage: '正在释放预览相机…', fraction: 0.08);
     final oldCamera = _camera;
     try {
@@ -1552,10 +1568,12 @@ class _LiveSkyScreenState extends State<LiveSkyScreen> {
       state?.value = const _CaptureState(stage: '正在解算天区…', fraction: 0.66);
       final (solve, _) = await worker.solveLocal(
         analysis,
-        hint: const SolveHint(
+        hint: SolveHint(
+          minFieldDegrees: 8,
           maxFieldDegrees: 120,
           budgetMilliseconds: 20000,
           patchSolve: true,
+          prior: prior,
         ),
       );
       if (!mounted) return;
@@ -1565,6 +1583,8 @@ class _LiveSkyScreenState extends State<LiveSkyScreen> {
         solve: solve,
         starCount: analysis.stars.length,
         done: true,
+        usedPrior: prior != null,
+        priorNote: priorNote,
       );
       state?.value = result;
       if (state == null) {
@@ -1578,7 +1598,8 @@ class _LiveSkyScreenState extends State<LiveSkyScreen> {
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(t('增强解算完成：RA {0}°，匹配 {1} 颗。', [
+              content: Text(t('增强解算完成{0}：RA {1}°，匹配 {2} 颗。', [
+                prior != null ? t('（已用拍摄指向）') : '',
                 solve.centerRa.toStringAsFixed(2),
                 solve.matchedCount,
               ])),
@@ -3364,6 +3385,8 @@ class _CaptureState {
     this.starCount = 0,
     this.error,
     this.done = false,
+    this.usedPrior = false,
+    this.priorNote,
   });
 
   final String stage;
@@ -3372,6 +3395,12 @@ class _CaptureState {
   final int starCount;
   final String? error;
   final bool done;
+
+  /// 这次解算是否吃到了「拍摄指向先验」。
+  final bool usedPrior;
+
+  /// 没吃到先验时的原因（没定位、姿态没就绪），给用户一句实话。
+  final String? priorNote;
 }
 
 class _CaptureSheet extends StatelessWidget {
@@ -3419,6 +3448,33 @@ class _CaptureSheet extends StatelessWidget {
                         : const Color(0xFFFF8A8A),
                   ),
                 ),
+                if (value.usedPrior) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      const Icon(Icons.explore_outlined, color: kMint, size: 15),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          t('已按拍摄指向定位（±5°），最终坐标仍由星点拟合决定'),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFFA6B5C8),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (value.priorNote != null && value.done) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    value.priorNote!,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFFA6B5C8),
+                    ),
+                  ),
+                ],
                 if (value.solve != null) ...[
                   const SizedBox(height: 14),
                   Text(

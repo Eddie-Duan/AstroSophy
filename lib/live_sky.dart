@@ -631,6 +631,36 @@ LiveVec3 equatorialToEnu({
   return LiveVec3(east, north, up);
 }
 
+/// ENU 单位向量 → 赤道坐标（[equatorialToEnu] 的逆运算）。
+///
+/// 拍摄指向先验需要把「光轴在 ENU 里的方向」变成 RA/Dec：解算器只认赤道坐标。
+/// 天极附近 cos(dec)→0，赤经没有定义，退回当地恒星时（反正那个位置任何赤经
+/// 都等价）。
+({double raDegrees, double decDegrees}) enuToEquatorial({
+  required LiveVec3 enu,
+  required double latitudeDegrees,
+  required double localSiderealDegrees,
+}) {
+  const radians = math.pi / 180;
+  final direction = enu.normalized();
+  final latitude = latitudeDegrees * radians;
+  final sinLat = math.sin(latitude);
+  final cosLat = math.cos(latitude);
+  final sinDec = (direction.y * cosLat + direction.z * sinLat).clamp(-1.0, 1.0);
+  final dec = math.asin(sinDec);
+  final cosDec = math.cos(dec);
+  if (cosDec.abs() < 1e-9 || cosLat.abs() < 1e-9) {
+    return (raDegrees: _wrapDegrees(localSiderealDegrees), decDegrees: dec / radians);
+  }
+  final sinHourAngle = -direction.x / cosDec;
+  final cosHourAngle = (direction.z - sinDec * sinLat) / (cosDec * cosLat);
+  final hourAngle = math.atan2(sinHourAngle, cosHourAngle) / radians;
+  return (
+    raDegrees: _wrapDegrees(localSiderealDegrees - hourAngle),
+    decDegrees: dec / radians,
+  );
+}
+
 /// 把一批天体换算成当前时刻的 ENU，供每帧快速投影。
 List<LiveEnuObject> enuObjects({
   required Iterable<LiveObject> objects,

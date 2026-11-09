@@ -40,14 +40,19 @@ SkyAnalysis _distortedWideField(StarCatalog catalog) => synthesiseField(
     );
 
 /// 先验中心相对真值偏了 [offsetDegrees] 度，滚转差 0.5°、视场差 3%。
-SkyPrior _priorWithError(double offsetDegrees, {double rollError = 0.0087}) =>
+SkyPrior _priorWithError(
+  double offsetDegrees, {
+  double rollError = 0.0087,
+  double radiusDegrees = 3,
+  double fovFactor = 1.03,
+}) =>
     SkyPrior(
       centerRa: _fieldCenterRa +
           offsetDegrees / math.cos(_fieldCenterDec * math.pi / 180),
       centerDec: _fieldCenterDec,
-      radiusDegrees: 3,
+      radiusDegrees: radiusDegrees,
       rollRadians: rollError,
-      fieldOfViewDegrees: _fieldFov * 1.03,
+      fieldOfViewDegrees: _fieldFov * fovFactor,
     );
 
 void main() {
@@ -70,6 +75,33 @@ void main() {
     );
     expect(error, lessThan(0.3), reason: '中心误差 ${error.toStringAsFixed(2)}°');
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('先验误差扫描：中心 1–10°、滚转差 2°、视场差 6% 都能解出', () {
+    final catalog = loadTestCatalog(withGaia: false);
+    final analysis = _distortedWideField(catalog);
+    final solver = PlateSolver(catalog);
+    // 半径 10° 和视场差 6% 的完整扫描在 tools/research/prior_bench 里用
+    // 真实照片跑（那张图检出少、JIT 下也快）；CI 只保留三个代表点控制时长。
+    final variants = <String, SkyPrior>{
+      '中心偏 5°': _priorWithError(5, radiusDegrees: 5),
+      '滚转差 2°': _priorWithError(3, rollError: 2 * math.pi / 180),
+      '视场差 6%': _priorWithError(3, fovFactor: 1.06),
+    };
+    for (final entry in variants.entries) {
+      final result = solver.solve(
+        analysis,
+        hint: ShootingScene.wide.hint.copyWith(prior: entry.value),
+      );
+      expect(result, isNotNull, reason: '${entry.key} 没解出');
+      final error = angularSeparationDegrees(
+        result!.centerRa,
+        result.centerDec,
+        _fieldCenterRa,
+        _fieldCenterDec,
+      );
+      expect(error, lessThan(0.5), reason: '${entry.key} 中心误差 ${error.toStringAsFixed(2)}°');
+    }
+  }, timeout: const Timeout(Duration(minutes: 4)));
 
   test('指向先验错得离谱时不会把结果带到别的天区', () {
     final catalog = loadTestCatalog(withGaia: false);

@@ -2,6 +2,18 @@
 
 版本号取自 [`pubspec.yaml`](./pubspec.yaml) 的 `version`，对应的 Git 标签是 `v<版本名>`。推送标签后由 [`release.yml`](./.github/workflows/release.yml) 自动构建 release APK 并发布到 [Releases](https://github.com/Eddie-Duan/Astrosophy/releases)。
 
+## [0.6.0] - 2026-11-09
+
+### 新增
+
+- **实时星图「增强解算」用上了拍摄指向**：按下快门时冻结当前相机姿态，换算成 `SkyPrior`（中心方向 + 滚转）传给解算器；有定位和姿态时自动生效，底部弹窗会写明「已按拍摄指向定位（±5°）」，否则说明缺定位/姿态。新增 `lib/pointing.dart` 与 `live_sky.dart` 的 `enuToEquatorial`。
+- 指向数学单测：ENU ↔ 赤道坐标往返、中心/滚转还原、水平视场 → 对角线视场换算。
+
+### 说明
+
+- 成片镜头视场暂不传给先验：预览的 `_fov` 是叠加层校准值，不等同于拍照镜头 FOV；先验只带中心+滚转，视场由解算器自己搜（83° 照片实测 5.6 s，带视场 1.7 s，都能解出）。
+- 从相册导入照片复用上次指向、以及真机上的效果验证，是下一步。
+
 ## [0.5.7] - 2026-11-07
 
 ### 新增
