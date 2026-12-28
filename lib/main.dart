@@ -256,6 +256,26 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
   DateTime? _instantOf(CaptureMoment? moment) =>
       moment?.utcAt(moment.local.timeZoneOffset);
 
+  /// 实时取景里用户自己设为观测地点的那组坐标（只存在本机安全存储里）。
+  ///
+  /// 它只用来算月球视差这类顶心修正：没设位置或值不合理就返回 null，宁可
+  /// 退回地心近似也不用一个来路不明的坐标。
+  Future<(double?, double?)> _observerLocation() async {
+    final lat = double.tryParse(await _storage.read(key: 'liveLatitude') ?? '');
+    final lon = double.tryParse(await _storage.read(key: 'liveLongitude') ?? '');
+    if (lat == null ||
+        lon == null ||
+        lat.isNaN ||
+        lon.isNaN ||
+        lat < -90 ||
+        lat > 90 ||
+        lon < -180 ||
+        lon > 180) {
+      return (null, null);
+    }
+    return (lat, lon);
+  }
+
   /// 图上不画圆圈的分组。只是不画——测量、星表匹配和报告都不受它影响。
   final _hiddenGroups = <String>{...secondaryTargetGroups};
 
@@ -313,6 +333,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
       final worker = await _ensureWorker();
       final settings = await _readModelSettings();
       final key = (await _storage.read(key: 'astrometryKey') ?? '').trim();
+      final (observerLat, observerLon) = await _observerLocation();
       return SkyPipeline(
         worker: worker,
         astrometryKey: key,
@@ -326,6 +347,8 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
         job.bytes,
         question: job.question,
         moment: _instantOf(job.moment),
+        observerLatitudeDegrees: observerLat,
+        observerLongitudeDegrees: observerLon,
         onProgress: onProgress,
         onMoonDetected: onMoon,
       );
@@ -1142,6 +1165,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
             )
             .toList(growable: false);
         final worker = await _ensureWorker();
+        final (observerLat, observerLon) = await _observerLocation();
         final adjustedAnalysis = await worker.analyze(
           analysis.preview,
           exclusions: exclusions,
@@ -1151,6 +1175,9 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
           profile: _shootingScene == ShootingScene.wide
               ? StarDetectionProfile.wide
               : StarDetectionProfile.normal,
+          moment: _instantOf(_moment),
+          observerLatitudeDegrees: observerLat,
+          observerLongitudeDegrees: observerLon,
         );
         final (adjustedSolve, _) = await worker.solveLocal(adjustedAnalysis);
         _ensureCurrentAnalysis(analysis);
@@ -3061,7 +3088,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
     final index = _selectedTarget;
     final String text;
     if (_selectedMovingBodyName != null) {
-      final body = solve?.movingBodies
+      final body = (solve?.movingBodies ?? analysis.moonBodies)
           .where((item) => item.name == _selectedMovingBodyName)
           .firstOrNull;
       text = body == null
@@ -3147,7 +3174,8 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
     final targets = analysis.numberedTargets;
     final groups = _categoriseTargets(targets, solve);
     final deepSkyObjects = _sortedDeepSkyObjects(solve);
-    final movingBodies = solve?.movingBodies ?? const <MovingBodySuspicion>[];
+    final movingBodies =
+        solve?.movingBodies ?? analysis.moonBodies;
     final markableBodies = [
       for (final body in movingBodies)
         if (body.detected) body,
@@ -3233,7 +3261,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                         analysis.sunDisc != null
                             ? t('这是日面照片：星点、深空天体和系内天体都不在日面上找。日面半径和暗斑已经记在下面的诊断里。')
                             : analysis.moonDisc != null
-                                ? t('这是月面照片：星点、深空天体和系内天体都不在月面上找。月盘的位置和亮面占比已经标在图上了。')
+                                ? t('这是月面照片：星点、深空天体和系内天体都不在月面上找。月盘的位置和亮面占比已经标在图上了；月盘外的亮点会按拍摄时刻核对亮行星。')
                                 : t('没有检出目标。'),
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: Color(0xFF8192A8)),
@@ -3319,7 +3347,9 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
   /// 星历算出来的那一个。列进这一组是为了让它跟着显隐开关走——用户按了「从图上
   /// 隐去」，两个记号都得消失，否则那个开关只做了一半的事。
   List<MovingBodySuspicion> _visibleMovingBodies(SolveResult? solve) => [
-        for (final body in solve?.movingBodies ?? const <MovingBodySuspicion>[])
+        for (final body in solve?.movingBodies ??
+            _analysis?.moonBodies ??
+            const <MovingBodySuspicion>[])
           if (!_hiddenMovingBodies.contains(body.name)) body,
       ];
 
@@ -3539,7 +3569,9 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
   /// 画了点线圆，再留一个按下去什么也不发生的开关就成了谎话。
   Widget _intraSolarGroup(SolveResult? solve) {
     const id = 'intraSolar';
-    final bodies = solve?.movingBodies ?? const <MovingBodySuspicion>[];
+    final bodies = solve?.movingBodies ??
+        _analysis?.moonBodies ??
+        const <MovingBodySuspicion>[];
     final collapsed = _collapsedGroups.contains(id);
     // 只有真的画在图上的才配叫「可视化」，也才有显隐可谈。坐标不是有限数就没得画
     // （画布上是 NaN，用户什么也看不到），这也顺带把「认出来了」和「没对上」两类
@@ -3645,6 +3677,8 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
       t(body.kind.label),
       if (!body.detected)
         t('图上没有对上')
+      else if (body.moonScene)
+        t('月面核对 · 差 {0}″', [body.separationArcsec.round()])
       else if (body.separationArcsec < movingBodyCoincidenceArcsec)
         t('位置重合')
       else
@@ -4860,7 +4894,9 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
             const SizedBox(height: 6),
             // movingBodyCaution 现在是 getter（文案要跟着语言走，不能是编译期常量）
             Text(
-              movingBodyCaution,
+              bodies.any((body) => body.moonScene)
+                  ? moonBodyCaution
+                  : movingBodyCaution,
               style: const TextStyle(
                 fontSize: 11.5,
                 height: 1.45,

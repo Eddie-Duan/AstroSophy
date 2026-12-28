@@ -9,6 +9,10 @@ class MoonDisc {
     required this.radiusPixels,
     required this.litPixels,
     required this.frameArea,
+    this.litOffsetX = 0,
+    this.litOffsetY = 0,
+    this.litAxisX = 0,
+    this.litAxisY = 0,
   });
 
   /// 月盘圆心（图像像素坐标）。
@@ -22,6 +26,25 @@ class MoonDisc {
   final int litPixels;
 
   final int frameArea;
+
+  /// 亮面像素的质心相对月心的偏移，以月盘半径为单位（图像坐标，y 向下）。
+  ///
+  /// 月相亏损时亮面偏向太阳一侧，这个方向就是天球上「月心指向太阳」的方向。
+  /// 它给月面照片一个**不依赖星点**的方位基准：星历预测行星在天球上相对
+  /// 月亮的方位角，减去太阳方位角，就能换算到图像上的哪个方向。接近满月时
+  /// 偏移很小、方向不可靠，调用方要按偏移大小决定信不信。
+  final double litOffsetX;
+  final double litOffsetY;
+
+  /// 亮面形状对称轴的方向（单位向量，图像坐标，y 向下）。
+  ///
+  /// 被照亮的那一块是圆盘被一条垂直于日心投影方向的弦切出来的，因此它关于
+  /// 「月心—太阳」这条线镜像对称：亮面形状的短轴就是太阳在画面上的方向，
+  /// 质心偏移则给这条轴定正负。质心方向本身受月海反照率和曝光影响会偏二十
+  /// 多度（实测），形状方向在阈值 8–50 之间只漂 1°，更稳。旧存档没有这两个
+  /// 字段，读出来是 0，调用方退回质心方向。
+  final double litAxisX;
+  final double litAxisY;
 
   /// 亮面占比 k：亮面像素数除以整个月盘的面积。
   ///
@@ -48,6 +71,10 @@ class MoonDisc {
         'radius_pixels': radiusPixels,
         'lit_pixels': litPixels,
         'frame_area': frameArea,
+        'lit_offset_x': litOffsetX,
+        'lit_offset_y': litOffsetY,
+        'lit_axis_x': litAxisX,
+        'lit_axis_y': litAxisY,
       };
 
   static MoonDisc fromJson(Map<String, Object?> json) => MoonDisc(
@@ -56,6 +83,10 @@ class MoonDisc {
         radiusPixels: _asDouble(json['radius_pixels']),
         litPixels: (json['lit_pixels'] as num?)?.toInt() ?? 0,
         frameArea: (json['frame_area'] as num?)?.toInt() ?? 1,
+        litOffsetX: _asDouble(json['lit_offset_x']),
+        litOffsetY: _asDouble(json['lit_offset_y']),
+        litAxisX: _asDouble(json['lit_axis_x']),
+        litAxisY: _asDouble(json['lit_axis_y']),
       );
 }
 
@@ -144,18 +175,48 @@ MoonDisc? measureMoonDisc({
   final level = _litLevel(gray, width, height, disc);
   if (level <= 0) return null;
   final lit = _litPixelsInside(gray, width, height, disc, level);
+  var axisX = 0.0;
+  var axisY = 0.0;
+  if (lit.count > 2) {
+    final meanX = lit.sumX / lit.count;
+    final meanY = lit.sumY / lit.count;
+    final xx = lit.sumXX / lit.count - meanX * meanX;
+    final yy = lit.sumYY / lit.count - meanY * meanY;
+    final xy = lit.sumXY / lit.count - meanX * meanY;
+    // 主惯量轴（长轴）角；亮面形状短轴与之垂直，就是太阳方向轴。
+    final major = 0.5 * math.atan2(2 * xy, xx - yy);
+    var ux = -math.sin(major);
+    var uy = math.cos(major);
+    if (ux * meanX + uy * meanY < 0) {
+      ux = -ux;
+      uy = -uy;
+    }
+    axisX = ux;
+    axisY = uy;
+  }
 
   return MoonDisc(
     centerX: disc.x,
     centerY: disc.y,
     radiusPixels: disc.radius,
-    litPixels: lit,
+    litPixels: lit.count,
     frameArea: frameArea,
+    litOffsetX: lit.count > 0 ? (lit.sumX / lit.count) / disc.radius : 0,
+    litOffsetY: lit.count > 0 ? (lit.sumY / lit.count) / disc.radius : 0,
+    litAxisX: axisX,
+    litAxisY: axisY,
   );
 }
 
-/// 圆内有这么多像素在阈值之上。
-int _litPixelsInside(
+/// 圆内有这么多像素在阈值之上，以及它们的坐标和（用来求亮面质心）。
+({
+  int count,
+  double sumX,
+  double sumY,
+  double sumXX,
+  double sumYY,
+  double sumXY,
+}) _litPixelsInside(
   Uint8List gray,
   int width,
   int height,
@@ -164,15 +225,36 @@ int _litPixelsInside(
 ) {
   final discSq = disc.radius * disc.radius;
   var lit = 0;
+  var sumX = 0.0;
+  var sumY = 0.0;
+  var sumXX = 0.0;
+  var sumYY = 0.0;
+  var sumXY = 0.0;
   for (var y = 0; y < height; y++) {
     final dy = y - disc.y;
     for (var x = 0; x < width; x++) {
       final dx = x - disc.x;
       if (dx * dx + dy * dy > discSq) continue;
-      if (gray[y * width + x] >= level) lit++;
+      if (gray[y * width + x] >= level) {
+        lit++;
+        final px = x - disc.x;
+        final py = y - disc.y;
+        sumX += px;
+        sumY += py;
+        sumXX += px * px;
+        sumYY += py * py;
+        sumXY += px * py;
+      }
     }
   }
-  return lit;
+  return (
+    count: lit,
+    sumX: sumX,
+    sumY: sumY,
+    sumXX: sumXX,
+    sumYY: sumYY,
+    sumXY: sumXY,
+  );
 }
 
 /// 阈值 → 亮面掩码 → 最大连通块（外扩一圈合并碎块）→ 凸包 → 最小外接圆。

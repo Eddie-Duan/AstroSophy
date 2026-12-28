@@ -121,6 +121,195 @@ class MoonPosition {
   final double decDegrees;
 }
 
+/// 月球的精确位置（J2000 地心/站心赤道坐标）与地心/站心距离。
+///
+/// 和上面那个给实时星图用的简化版不同：这里带完整周期项和距离。月面照片里
+/// 要判断「月盘旁边那个亮点是不是某颗行星」，靠的是**角距与月盘半径之比**，
+/// 两者都要到角分级；简化版的 0.2°–0.4° 误差会把 1.5° 的月木距算歪四分之一。
+class MoonEphemeris {
+  const MoonEphemeris({
+    required this.raDegrees,
+    required this.decDegrees,
+    required this.distanceKm,
+    required this.topocentric,
+  });
+
+  final double raDegrees;
+  final double decDegrees;
+  final double distanceKm;
+
+  /// 是否已经按观察者的地理位置做了站心修正。
+  final bool topocentric;
+
+  /// 月球的视半径（度）：asin(R_moon / Δ)，R_moon = 1737.4 km。
+  double get angularRadiusDegrees =>
+      math.asin(1737.4 / distanceKm) * 180 / math.pi;
+}
+
+/// Meeus 第 47 章周期项：经度、纬度（1e-6 度）与距离（0.001 km）。
+/// 每项是 (系数, D 倍数, M 倍数, M′ 倍数, F 倍数)。
+const _lrTerms = <(int, int, int, int, int)>[
+  (6288774, 0, 0, 1, 0), (1274027, 2, 0, -1, 0), (658314, 2, 0, 0, 0),
+  (213618, 0, 0, 2, 0), (-185116, 0, 1, 0, 0), (-114332, 0, 0, 0, 2),
+  (58793, 2, 0, -2, 0), (57066, 2, -1, -1, 0), (53322, 2, 0, 1, 0),
+  (45758, 2, -1, 0, 0), (-40923, 0, 1, -1, 0), (-34720, 1, 0, 0, 0),
+  (-30383, 0, 1, 1, 0), (15327, 2, 0, 0, -2), (-12528, 0, 0, 1, 2),
+  (10980, 0, 0, 1, -2), (10675, 4, 0, -1, 0), (10034, 0, 0, 3, 0),
+  (8548, 4, 0, -2, 0), (-7888, 2, 1, -1, 0), (-6766, 2, 1, 0, 0),
+  (-5163, 1, 0, -1, 0), (4987, 1, 1, 0, 0), (4036, 2, -1, 1, 0),
+  (3994, 2, 0, 2, 0), (3861, 4, 0, 0, 0), (3665, 2, 0, -3, 0),
+  (-2689, 0, 1, -2, 0), (-2602, 2, 0, -1, 2), (2390, 2, -1, -2, 0),
+  (-2348, 1, 0, 1, 0), (2236, 2, -2, 0, 0), (2076, 2, -1, 0, -2),
+  (-1773, 2, 0, 1, -2), (1215, 4, -1, -1, 0), (-1110, 0, 0, 2, 2),
+  (-892, 3, 0, -1, 0), (-810, 2, 1, 1, 0), (759, 4, -1, -2, 0),
+  (-713, 0, -1, 2, 0), (700, 2, 0, 2, -2), (691, 2, 0, 1, -2),
+  (596, 2, -1, 0, -2), (549, 4, 0, 1, 0), (-542, 4, -2, 0, 0),
+  (-509, 4, 0, -1, -2), (521, -1, 0, 1, 2),
+];
+
+const _brTerms = <(int, int, int, int, int)>[
+  (5128122, 0, 0, 0, 1), (280602, 0, 0, 1, 1), (277693, 0, 0, 1, -1),
+  (173237, 2, 0, 0, -1), (55413, 2, 0, -1, 1), (46271, 2, 0, -1, -1),
+  (32573, 2, 0, 0, 1), (17198, 0, 0, 2, 1), (9266, 2, 0, 1, -1),
+  (8822, 0, 0, 2, -1), (8216, 2, -1, 0, -1), (4324, 2, 0, -2, -1),
+  (4200, 2, 0, 1, 1), (-3359, 2, 1, 0, -1), (2463, 2, -1, -1, 1),
+  (2211, 2, -1, 0, 1), (2065, 2, -1, -1, -1), (-1870, 0, 1, -1, -1),
+  (1828, 4, 0, -1, -1), (-1794, 0, 1, 0, 1), (-1749, 0, 0, 0, 3),
+  (1615, 2, 0, 1, 1), (1565, 2, 0, -1, -1), (1477, 2, -1, 0, 1),
+  (-1410, 2, 0, 1, -1), (-1344, 0, 1, 0, -1), (-1335, 2, -1, 0, 1),
+  (1107, 2, 1, -1, -1), (1021, 2, 0, -2, 1), (833, 2, 0, 2, -1),
+];
+
+const _drTerms = <(int, int, int, int, int)>[
+  (-20905355, 0, 0, 1, 0), (-3699111, 2, 0, -1, 0),
+  (-2955968, 2, 0, 0, 0), (-569925, 0, 0, 2, 0), (48888, 0, 1, 0, 0),
+  (-3149, 0, 0, 0, 2), (246158, 2, 0, -2, 0), (-152138, 2, -1, -1, 0),
+  (-170733, 2, 0, 1, 0), (-204586, 2, -1, 0, 0), (-129620, 0, 1, -1, 0),
+  (108743, 1, 0, 0, 0), (104755, 0, 1, 1, 0), (10321, 2, 0, 0, -2),
+  (79661, 0, 0, 1, -2), (-34782, 4, 0, -1, 0), (-23210, 0, 0, 3, 0),
+  (-21636, 4, 0, -2, 0), (24208, 2, 1, -1, 0), (30824, 2, 1, 0, 0),
+  (-8379, 1, 0, -1, 0), (-16675, 1, 1, 0, 0), (-12831, 2, -1, 1, 0),
+  (-10445, 2, 0, 2, 0), (-11650, 4, 0, 0, 0), (14403, 2, 0, -3, 0),
+  (-7003, 0, 1, -2, 0), (10056, 2, 0, -1, 2), (6322, 1, 0, 1, 0),
+  (-9884, 2, -2, 0, 0), (5751, 2, -1, 0, -2), (-4950, 2, 0, 1, -2),
+  (4130, 4, -1, -1, 0), (-3958, 0, 0, 2, 2), (3258, 3, 0, -1, 0),
+  (2616, 2, 1, 1, 0), (-1897, 4, -1, -2, 0), (-2117, 0, -1, 2, 0),
+  (2354, 2, 0, 2, -2), (-1423, 4, 0, -1, 0), (-1291, 1, 0, -1, 0),
+];
+
+/// 按 Meeus 第 47 章主表算月球位置与距离；给出经纬度时再做站心修正。
+///
+/// 坐标系是 **J2000 平赤道**，与 `ephemeris.dart` 里行星的位置同一套，差值
+/// 才能直接拿来算角距。距离用于月盘视半径，站心修正对月木角距的影响可达
+/// 几十度（月球视差约 1°，而两者只隔 1.5°），所以有位置就用位置。
+MoonEphemeris moonEphemerisAt(
+  DateTime moment, {
+  double? observerLatitudeDegrees,
+  double? observerLongitudeDegrees,
+}) {
+  final jd = julianDay(moment);
+  final t = julianCenturies(jd);
+  final t2 = t * t;
+  final t3 = t2 * t;
+  final t4 = t3 * t;
+  final d = _wrapDegrees(297.8501921 +
+      445267.1114034 * t -
+      0.0018819 * t2 +
+      t3 / 545868 -
+      t4 / 113065000);
+  final m = _wrapDegrees(357.5291092 +
+      35999.0502909 * t -
+      0.0001536 * t2 +
+      t3 / 24490000);
+  final mp = _wrapDegrees(134.9633964 +
+      477198.8675055 * t +
+      0.0087414 * t2 +
+      t3 / 69699 -
+      t4 / 14712000);
+  final f = _wrapDegrees(93.2720950 +
+      483202.0175233 * t -
+      0.0036539 * t2 -
+      t3 / 3526000 +
+      t4 / 863310000);
+  final lp = _wrapDegrees(218.3164477 +
+      481267.88123421 * t -
+      0.0015786 * t2 +
+      t3 / 538841 -
+      t4 / 65194000);
+  final a1 = _wrapDegrees(119.75 + 131.849 * t);
+  final a2 = _wrapDegrees(53.09 + 479264.290 * t);
+
+  double sum(
+    List<(int, int, int, int, int)> terms,
+    double Function(double radians) fn,
+  ) {
+    var total = 0.0;
+    for (final (coefficient, cd, cm, cmp, cf) in terms) {
+      final arg = (cd * d + cm * m + cmp * mp + cf * f) * math.pi / 180;
+      total += coefficient * fn(arg);
+    }
+    return total;
+  }
+
+  var longitude =
+      lp + sum(_lrTerms, math.sin) / 1000000.0 + (3958.0 * _sinDegrees(a1) +
+              1962.0 * _sinDegrees(lp - f) +
+              318.0 * _sinDegrees(a2)) /
+          1000000.0;
+  final latitude = sum(_brTerms, math.sin) / 1000000.0;
+  final distance = 385000.56 + sum(_drTerms, math.cos) / 1000.0;
+
+  // 从当天平黄道回 J2000：黄经退回岁差量，黄纬按主项处理。
+  final precession = 1.396971 * t + 0.0003086 * t2;
+  final lambda = ((longitude - precession) % 360) * math.pi / 180;
+  final beta = latitude * math.pi / 180;
+  final epsilon = obliquityJ2000 * math.pi / 180;
+  final cb = math.cos(beta);
+  final xb = cb * math.cos(lambda);
+  final yb = cb * math.sin(lambda);
+  final zb = math.sin(beta);
+  final xe = xb;
+  final ye = yb * math.cos(epsilon) - zb * math.sin(epsilon);
+  final ze = yb * math.sin(epsilon) + zb * math.cos(epsilon);
+  var ra = math.atan2(ye, xe) * 180 / math.pi;
+  final dec = math.asin(ze) * 180 / math.pi;
+
+  if (observerLatitudeDegrees == null || observerLongitudeDegrees == null) {
+    return MoonEphemeris(
+      raDegrees: _wrapDegrees(ra),
+      decDegrees: dec,
+      distanceKm: distance,
+      topocentric: false,
+    );
+  }
+
+  final gmst = _wrapDegrees(280.46061837 +
+      360.98564736629 * (jd - 2451545.0) +
+      0.000387933 * t2 -
+      t3 / 38710000.0);
+  final lst = (gmst + observerLongitudeDegrees) * math.pi / 180;
+  final phi = observerLatitudeDegrees * math.pi / 180;
+  const earthRadiusKm = 6378.14;
+  final ox = earthRadiusKm * math.cos(phi) * math.cos(lst);
+  final oy = earthRadiusKm * math.cos(phi) * math.sin(lst);
+  final oz = earthRadiusKm * math.sin(phi);
+  final raRad = ra * math.pi / 180;
+  final decRad = dec * math.pi / 180;
+  final mx = distance * math.cos(decRad) * math.cos(raRad) - ox;
+  final my = distance * math.cos(decRad) * math.sin(raRad) - oy;
+  final mz = distance * math.sin(decRad) - oz;
+  ra = math.atan2(my, mx) * 180 / math.pi;
+  final decTop =
+      math.atan2(mz, math.sqrt(mx * mx + my * my)) * 180 / math.pi;
+  final distTop = math.sqrt(mx * mx + my * my + mz * mz);
+  return MoonEphemeris(
+    raDegrees: _wrapDegrees(ra),
+    decDegrees: decTop,
+    distanceKm: distTop,
+    topocentric: true,
+  );
+}
+
 MoonPosition moonPositionAt(DateTime moment) {
   final t = julianCenturies(julianDay(moment));
   final lp = _wrapDegrees(218.3164477 +

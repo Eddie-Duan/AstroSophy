@@ -698,11 +698,14 @@ class DetectedStarsPainter extends CustomPainter {
 
       if (_erased('label', eraseId)) continue;
       final separation = body.separationArcsec;
+      final labelText = body.moonScene
+          ? t('{0} · 月面核对 · 差 {1}″', [body.name, separation.round()])
+          : separation < movingBodyCoincidenceArcsec
+              ? t('{0} · 位置重合', [body.name])
+              : t('{0} · 差 {1}″', [body.name, separation.round()]);
       final label = TextPainter(
         text: TextSpan(
-          text: separation < movingBodyCoincidenceArcsec
-              ? t('{0} · 位置重合', [body.name])
-              : t('{0} · 差 {1}″', [body.name, separation.round()]),
+          text: labelText,
           style: major ? bodyLabelStyle : smallBodyLabelStyle,
         ),
         textDirection: TextDirection.ltr,

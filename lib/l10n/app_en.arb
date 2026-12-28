@@ -1080,5 +1080,15 @@
   "，亮度上够得着，但这张图上没有对上": ", bright enough, but not matched in this image",
   "，比手机能拍到的极限还暗，这个器材拍不到": ", fainter than a phone can capture — out of reach for this equipment",
   "，距地球约 {0} 个天文单位": ", about {0} AU from Earth",
-  "；": "; "
+  "；": "; ",
+  "月盘外有 {0} 个亮点，其中 {1} 按拍摄时刻的星历位置核对上了。这是用月盘半径定角距、亮面方向定方位的估计，不是星点解算，位置精度到角分量级。": "There are {0} bright points outside the lunar disc, and {1} line up with the ephemeris position at the capture time. This is an estimate using the disc radius for angular scale and the lit-side direction for orientation, not a star-pattern plate solve; the position error is on the order of arcminutes.",
+  "月盘外有 {0} 个亮点，但按拍摄时刻的月面方向核对，没有一个和亮行星的星历位置对得上；它们可能是恒星、卫星或噪点。": "There are {0} bright points outside the lunar disc, but none matches a bright planet's ephemeris position when checked against the Moon's orientation at the capture time; they could be stars, satellites or noise.",
+  "月旁核对（按月盘定角距）": "Bodies beside the Moon (angular scale from the lunar disc)",
+  "按月盘尺度和亮面方向核对，偏差约 {0}″": "Checked from the lunar disc scale and lit-side direction; off by about {0}″",
+  "月旁核对：这是用拍摄时刻的星历、月盘半径和亮面方向做的几何核对，不是星点解算；没有观测位置时按地心月位置估算，误差可能到十几角分。只认图上确实有亮点的行星，结果仍然只是疑似。": "Bodies beside the Moon: this is a geometric check using the ephemeris at the capture time, the lunar disc radius and the direction of the lit side — not a star-pattern plate solve. Without an observer location it uses the geocentric lunar position, so the error may reach tens of arcminutes. Only planets with an actual bright point on the image are matched, and the result is still only a suspicion.",
+  "月盘外一个亮点对上了 {0} 的位置。": "A bright point outside the lunar disc lines up with the position of {0}.",
+  "月盘外没有对上能核对的行星。": "No planet with a computed position matched a bright point outside the lunar disc.",
+  "{0} · 月面核对 · 差 {1}″": "{0} · lunar-disc check · off by {1}″",
+  "这是月面照片：星点、深空天体和系内天体都不在月面上找。月盘的位置和亮面占比已经标在图上了；月盘外的亮点会按拍摄时刻核对亮行星。": "This is a lunar photo: stars, deep-sky objects and Solar System bodies are not looked for on the Moon. The disc position and illuminated fraction are already marked on the image; bright points outside the disc are checked against bright planets for the capture time.",
+  "月面核对 · 差 {0}″": "Lunar-disc check · off by {0}″"
 }

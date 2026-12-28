@@ -5,6 +5,7 @@ import 'package:image/image.dart' as imglib;
 
 import 'strings.dart';
 import 'models.dart';
+import 'moon_bodies.dart';
 import 'moon_disc.dart';
 import 'sun_disc.dart';
 
@@ -107,6 +108,7 @@ class SkyAnalysis {
     this.solverExtras = const [],
     this.moonDisc,
     this.sunDisc,
+    this.moonBodies = const [],
   });
 
   final int width;
@@ -162,6 +164,9 @@ class SkyAnalysis {
 
   /// 太阳圆盘；只在「太阳」场景里尝试，和月亮是互斥的两条盘面链路。
   final SunDisc? sunDisc;
+
+  /// 月面照片里按月盘尺度与亮面方向核对上的行星（没有星点 WCS）。
+  final List<MovingBodySuspicion> moonBodies;
 
   /// 这张照片是不是以月面为主。
   bool get isMoonShot => moonDisc != null;
@@ -256,14 +261,30 @@ class SkyAnalysis {
   /// 用户手动剔除的拉线不进候选：他已经明确说过「这不是天体」。剔除是按
   /// 坐标记在 [stars] 上的，而 [solverExtras] 是另一批对象，所以要按坐标比对。
   List<DetectedStar> get solveCandidates {
+    // 亚像素「星点」不参与解算。真实点源经过镜头和缩放之后总要有一定宽度；
+    // 比整帧 PSF 的一半还窄的对象，绝大多数是噪声峰、热像素或 JPEG 块边。
+    // 它们本身对不上星表，却会按亮度挤进最亮的那几档种子，把真正的星挤出
+    // 去；更糟的是它们把「随机撞上一颗目录星」的概率抬高，内点门槛跟着
+    // 抬到真解也够不着（实测 M1：1826 个候选里 1442 个窄于 1.5 px）。
+    //
+    // 上限压在 1.2 px：这是「至少占满一个像素」的物理下限。整帧 FWHM 会被
+    // 星云和文字撑大（M 42 量到 6.9 px），按它的一半去卡会把该图所有真实的
+    // 星都筛掉；而下限 0.8 px 留给欠采样的宽视场照片。
+    final psfFloor = math.max(0.8, math.min(1.2, fwhm * 0.5));
+    bool psfPlausible(DetectedStar star) =>
+        star.fwhm <= 0 || star.fwhm >= psfFloor;
+    final compact = [
+      for (final star in compactSources)
+        if (psfPlausible(star)) star,
+    ];
     final rejected = stars.where((star) => star.isRejected).toList();
     if (rejected.isEmpty) {
-      return [...compactSources, ...solverExtras];
+      return [...compact, ...solverExtras];
     }
     bool wasRejected(DetectedStar star) =>
         rejected.any((item) => _sameSource(item, star));
     return [
-      ...compactSources,
+      ...compact,
       ...solverExtras.where((star) => !wasRejected(star)),
     ];
   }
@@ -337,6 +358,7 @@ class SkyAnalysis {
         solverExtras: solverExtras,
         moonDisc: moonDisc,
         sunDisc: sunDisc,
+        moonBodies: moonBodies,
       );
 
   static bool _sameSource(DetectedStar a, DetectedStar b) =>
@@ -361,6 +383,7 @@ class SkyAnalysis {
         'solver_extras': solverExtras.map((star) => star.toJson()).toList(),
         'moon_disc': moonDisc?.toJson(),
         'sun_disc': sunDisc?.toJson(),
+        'moon_bodies': moonBodies.map((body) => body.toJson()).toList(),
       };
 
   /// 历史记录里只存索引信息，图片从磁盘重新读，不在 JSON 里塞 base64。
@@ -409,6 +432,14 @@ class SkyAnalysis {
                 Map<String, Object?>.from(json['sun_disc'] as Map<Object?, Object?>),
               )
             : null,
+        moonBodies: ((json['moon_bodies'] as List<Object?>?) ?? const [])
+            .whereType<Map<Object?, Object?>>()
+            .map(
+              (item) => MovingBodySuspicion.fromJson(
+                Map<String, Object?>.from(item),
+              ),
+            )
+            .toList(growable: false),
       );
 
   /// 对外唯一入口：给一份图片字节，返回分析结果。
@@ -420,6 +451,9 @@ class SkyAnalysis {
     bool detectMoon = true,
     bool detectSun = false,
     StarDetectionProfile profile = StarDetectionProfile.normal,
+    DateTime? moment,
+    double? observerLatitudeDegrees,
+    double? observerLongitudeDegrees,
   }) {
     final decoded = decodeImageOrRawPreview(bytes);
     if (decoded == null) {
@@ -458,7 +492,16 @@ class SkyAnalysis {
           )
         : null;
     if (moonDisc != null) {
-      return _analyzeMoon(image, gray, width, height, moonDisc);
+      return _analyzeMoon(
+        image,
+        gray,
+        width,
+        height,
+        moonDisc,
+        moment: moment,
+        observerLatitudeDegrees: observerLatitudeDegrees,
+        observerLongitudeDegrees: observerLongitudeDegrees,
+      );
     }
 
     final excludedRegions = _applyImageExclusions(
@@ -523,6 +566,11 @@ class SkyAnalysis {
     ];
 
     final suppressed = _suppressTextRows([...compact, ...streaks]);
+    // 烧录在画面边缘的字幕条（Seestar / Dwarf 等望远镜 App 的水印）是另一类
+    // 文字：字大、字号不一、左边还常带彩色 Logo，「通量均匀」那条判据对整条
+    // 字幕不成立。它的特征在**排列**上——一长串几乎同一高度的点排成一条横带。
+    // 真实星场的星在 6 像素高的横带里排不出这么整齐的一列。
+    final overlayBands = _overlayBands([...compact, ...streaks], width, height);
     final stars = [...compact, ...streaks]
         .where((star) => !suppressed.contains(star))
         .toList(growable: false)
@@ -543,7 +591,11 @@ class SkyAnalysis {
         )
         .toList(growable: false);
 
-    final maskRegions = [...classified.regions, ...excludedRegions];
+    final maskRegions = [
+      ...classified.regions,
+      ...excludedRegions,
+      ...overlayBands,
+    ];
     // 落在屋脊、栏杆、文字、灯光掩膜里的“星点”不是天体；它们只是建筑纹理
     // 和灯珠。展示、计数和解算都不应该再看到它们。
     bool inMask(DetectedStar star) => maskRegions.any(
@@ -664,6 +716,11 @@ SkyAnalysis _analyzeMoon(
   int width,
   int height,
   MoonDisc disc,
+  {
+  DateTime? moment,
+  double? observerLatitudeDegrees,
+  double? observerLongitudeDegrees,
+}
 ) {
   final bytes = _byteGrayscale(gray);
 
@@ -697,6 +754,28 @@ SkyAnalysis _analyzeMoon(
   final preview = Uint8List.fromList(imglib.encodeJpg(image, quality: 92));
   final litPercent = (disc.illuminatedFraction * 100).toStringAsFixed(1);
   final discPercent = (disc.discAreaFraction * 100).toStringAsFixed(2);
+  final skySigma = variance > 0 ? math.sqrt(variance) : 0.0;
+  final spots = moment == null
+      ? const <MoonSpot>[]
+      : findMoonSpots(
+          gray: bytes,
+          width: width,
+          height: height,
+          centerX: disc.centerX,
+          centerY: disc.centerY,
+          discRadius: disc.radiusPixels,
+          skyMean: skyMean,
+          skySigma: skySigma,
+        );
+  final moonBodies = moment == null
+      ? const <MovingBodySuspicion>[]
+      : matchMoonBodies(
+          disc: disc,
+          spots: spots,
+          moment: moment,
+          observerLatitudeDegrees: observerLatitudeDegrees,
+          observerLongitudeDegrees: observerLongitudeDegrees,
+        );
 
   return SkyAnalysis(
     width: width,
@@ -712,6 +791,10 @@ SkyAnalysis _analyzeMoon(
       t('月盘：圆心 ({0}, {1}) 像素，半径 {2} 像素，占画面 {3}%。', [disc.centerX.round(), disc.centerY.round(), disc.radiusPixels.toStringAsFixed(1), discPercent]),
       t('亮面占比 {0}%：这是数出来的——被照亮的像素数除以整个月盘的面积。月面是球，投影到画面上是正圆，明暗界线投影成半个椭圆，亮面那块占整个圆的比恰好就是亮面占比，所以直接数像素就是准的。', [litPercent]),
       t('注意这个数只说明「多大一块亮着」，说明不了「在盈还是在亏」：单张照片里相机有没有镜像、有没有上下翻转是看不出来的（加了天顶镜的折射镜是镜像的，牛顿式是旋转的）。月的盈亏和相名要靠拍摄时刻算，见报告里的月相一条。'),
+      if (moment != null && spots.isNotEmpty && moonBodies.isNotEmpty)
+        t('月盘外有 {0} 个亮点，其中 {1} 按拍摄时刻的星历位置核对上了。这是用月盘半径定角距、亮面方向定方位的估计，不是星点解算，位置精度到角分量级。', [spots.length.toString(), moonBodies.map((body) => body.name).join(t('、'))]),
+      if (moment != null && spots.isNotEmpty && moonBodies.isEmpty)
+        t('月盘外有 {0} 个亮点，但按拍摄时刻的月面方向核对，没有一个和亮行星的星历位置对得上；它们可能是恒星、卫星或噪点。', [spots.length.toString()]),
     ],
     preview: preview,
     // 处理图那条链路是「扣背景、拉伸、抹掉非星空区域、只留星场」，
@@ -724,6 +807,7 @@ SkyAnalysis _analyzeMoon(
     starfieldConfidence: 0,
     brightFlatFraction: 0,
     moonDisc: disc,
+    moonBodies: moonBodies,
   );
 }
 
@@ -914,6 +998,9 @@ Future<SkyAnalysis> analyzeImageBytes(
   bool detectMoon = true,
   bool detectSun = false,
   StarDetectionProfile profile = StarDetectionProfile.normal,
+  DateTime? moment,
+  double? observerLatitudeDegrees,
+  double? observerLongitudeDegrees,
 }) async =>
     SkyAnalysis.analyze(
       bytes,
@@ -921,6 +1008,9 @@ Future<SkyAnalysis> analyzeImageBytes(
       detectMoon: detectMoon,
       detectSun: detectSun,
       profile: profile,
+      moment: moment,
+      observerLatitudeDegrees: observerLatitudeDegrees,
+      observerLongitudeDegrees: observerLongitudeDegrees,
     );
 
 // ---------------------------------------------------------------------------
@@ -1955,6 +2045,45 @@ const _textRowTolerance = 6.0;
 /// 再大就该断开成两串了。
 const _textStrokeGap = 24.0;
 
+/// 字幕条里一行字的最大高度（像素）。大号字的笔画重心都落在同一条基线上，
+/// 竖直方向差不过一两个像素。
+const _overlayRowTolerance = 6.0;
+
+/// 一条横带里至少要有几个点才可能是字幕。
+const _overlayRunMinimum = 8;
+
+/// 字幕笔画之间允许的最大水平间隔（像素）。字号越大间隔越宽。
+const _overlayStrokeGap = 30.0;
+
+/// 一条横带至少要横跨画面宽度的这个比例，才不是碰巧对齐的几颗星。
+const _overlayMinimumWidthFraction = 0.18;
+
+/// 横带内各点竖直中心偏离中位数的上限（像素，中位绝对偏差）。
+///
+/// 这是「一排字」和「一圈星」最硬的区别：字沿基线排开，重心几乎同高；
+/// 真实星场的星在 6 像素高的带里是均匀散开的，中位偏差明显更大。
+const _overlayMaximumRowMad = 2.0;
+
+/// 只把画面上下这个比例以内的横带当字幕条：烧录水印是边缘叠加层，
+/// 画面中间的同形结构更可能是天体或建筑纹理，宁可不动。
+const _overlayEdgeFraction = 0.15;
+
+/// 掩码在字幕行之外还要往上/下多盖多少像素，把 Logo 和抗锯齿边缘一起罩住。
+const _overlayEdgePadding = 24.0;
+
+/// 认出一条边角字幕之后，至少遮掉画面这一侧的多大比例。
+///
+/// 字幕条是「机型 + 目标 + 时间 + 曝光」几行一起烧进去的，检出笔画可能只
+/// 落在其中一行；只遮那一行会漏掉 Logo 和别的行。望远镜 App 的字幕条一般
+/// 占 6%–10%，按 12% 兜底，画面其余部分不受影响。
+const _overlayMinimumBandFraction = 0.12;
+
+/// 单颗「星」的最小可分辨宽度（像素）。低于它的是噪声峰/热像素。
+const _minimumResolvedFwhm = 1.2;
+
+/// 一张图至少要有几颗可分辨宽度的点源，才可能被判成星空。
+const _minimumResolvedStars = 5;
+
 /// 文字与图标的抑制。
 ///
 /// 单个笔画和一颗星几乎没法区分：都小、都亮、都圆头圆脑，形态分类器在
@@ -1999,6 +2128,105 @@ Set<DetectedStar> _suppressTextRows(List<DetectedStar> detections) {
     }
   }
   return suppressed;
+}
+
+/// 找出画面边缘的烧录字幕条，返回整条横带的掩膜。
+///
+/// Seestar / Dwarf 这类望远镜 App 会把「机型、目标、时间、累计曝光」烧进
+/// 画面底部。它对星点链路的破坏比普通水印大得多：字幕笔画又大又亮，在按
+/// 亮度排序的候选表里占据最前面几档，解算器的第一档种子（最亮 8 颗）可能
+/// 全是字。实测一张 M 42：最亮 11 个候选全在底部字幕条里，整幅解算因此
+/// 失败；把这条带子遮掉之后，同一张图 17 秒解出、中心与 astrometry.net
+/// 真值差 11″。
+///
+/// 判据不看单个笔画（它和星点无法区分），看**排列**：同一行字的笔画重心
+/// 几乎同高、沿基线连续排开。真实星场的星在同样高的横带里是均匀散开的，
+/// 竖直中心的中位偏差明显更大。
+List<MaskRegion> _overlayBands(
+  List<DetectedStar> detections,
+  int width,
+  int height,
+) {
+  if (detections.length < _overlayRunMinimum) return const [];
+  final ordered = [...detections]..sort((a, b) => a.y.compareTo(b.y));
+  final rows = <List<DetectedStar>>[];
+  for (final star in ordered) {
+    if (rows.isNotEmpty &&
+        (star.y - rows.last.first.y).abs() <= _overlayRowTolerance) {
+      rows.last.add(star);
+    } else {
+      rows.add(<DetectedStar>[star]);
+    }
+  }
+
+  final spans = <(double, double)>[];
+  for (final row in rows) {
+    if (row.length < _overlayRunMinimum) continue;
+    row.sort((a, b) => a.x.compareTo(b.x));
+    var start = 0;
+    for (var i = 1; i <= row.length; i++) {
+      if (i < row.length && row[i].x - row[i - 1].x <= _overlayStrokeGap) {
+        continue;
+      }
+      final run = row.sublist(start, i);
+      start = i;
+      if (run.length < _overlayRunMinimum) continue;
+      if (run.last.x - run.first.x < width * _overlayMinimumWidthFraction) {
+        continue;
+      }
+      final ys = [for (final star in run) star.y]..sort();
+      final median = ys[ys.length ~/ 2];
+      final deviations = [for (final y in ys) (y - median).abs()]..sort();
+      if (deviations[deviations.length ~/ 2] > _overlayMaximumRowMad) continue;
+      spans.add((ys.first, ys.last));
+    }
+  }
+  if (spans.isEmpty) return const [];
+
+  spans.sort((a, b) => a.$1.compareTo(b.$1));
+  final merged = <(double, double)>[];
+  for (final span in spans) {
+    if (merged.isNotEmpty && span.$1 - merged.last.$2 <= 24) {
+      merged[merged.length - 1] =
+          (merged.last.$1, math.max(merged.last.$2, span.$2));
+    } else {
+      merged.add(span);
+    }
+  }
+
+  final edge = height * _overlayEdgeFraction;
+  final regions = <MaskRegion>[];
+  for (final span in merged) {
+    final nearBottom = span.$2 >= height - edge;
+    final nearTop = span.$1 <= edge;
+    if (!nearBottom && !nearTop) continue;
+    // 字幕条是贴在画面上/下边缘的一整块叠加层，字只是它露出来的部分：
+    // 机型 Logo、分隔线、没检出笔画的字都在同一块里。找到一行字之后就把
+    // 这一侧边缘一直到画面边界全部遮掉，而不是只遮那一行。
+    final top = nearTop
+        ? 0.0
+        : math.max(
+            0.0,
+            math.min(
+              span.$1 - _overlayEdgePadding,
+              height * (1 - _overlayMinimumBandFraction),
+            ),
+          );
+    final bottom = nearBottom
+        ? height.toDouble()
+        : math.min(height.toDouble(), span.$2 + _overlayEdgePadding);
+    if (bottom - top > height / 4) continue;
+    regions.add(
+      MaskRegion(
+        x: 0,
+        y: top,
+        width: width.toDouble(),
+        height: bottom - top,
+        kind: MaskKind.text,
+      ),
+    );
+  }
+  return regions;
 }
 
 /// 同一行字用的是一支笔，笔画通量几乎一样。
@@ -2089,6 +2317,13 @@ _StarfieldVerdict _judgeStarfield({
   }
   final maskedFraction = pixels == 0 ? 0.0 : maskedArea / pixels;
   final compact = stars.where((star) => !star.isElongated).length;
+  // 真正像点源的检出：宽度至少接近一个像素。欠曝的夜空照片会在噪声峰上
+  // 检出几十个「星」，它们都有圆头圆脑的形态，靠数量判断会把一张几乎是
+  // 空的照片判成 0.95 的星空置信度（两张手机暗场样片就是这样）。真实点源
+  // 经镜头和缩放总有可分辨的宽度，所以先数这一批，再谈像不像星空。
+  final resolved = stars
+      .where((star) => !star.isElongated && star.fwhm >= _minimumResolvedFwhm)
+      .length;
 
   var score = 0.0;
   // 星空照片最硬的指标：紧凑点源数量。
@@ -2118,6 +2353,11 @@ _StarfieldVerdict _judgeStarfield({
     score += 0.25;
   } else if (brightFlatFraction > 0.5) {
     score -= 0.35;
+  }
+  if (resolved < _minimumResolvedStars) {
+    // 数出来的「星」几乎全是亚像素噪点：这更像一张什么都没拍到的暗场，
+    // 而不是一片稀疏星场。压到 0.45 以下，界面会按「较弱」提示。
+    score = math.min(score, 0.35);
   }
   final clamped = score.clamp(0.0, 1.0).toDouble();
   return _StarfieldVerdict(clamped >= 0.45, clamped);

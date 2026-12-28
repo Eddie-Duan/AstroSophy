@@ -741,6 +741,7 @@ class MovingBodySuspicion {
     this.detected = true,
     this.magnitudeIsRough = false,
     this.catalogBuilt,
+    this.moonScene = false,
   });
 
   /// 中文名，直接给用户看（「木星」「灶神星」）。
@@ -794,6 +795,10 @@ class MovingBodySuspicion {
   /// 判断得出「该不该信」。
   final String? catalogBuilt;
 
+  /// 月面链路：没有星点解算的 WCS，位置靠月盘半径与亮面方向核对，不是像素
+  /// 级重合。界面据此换一种说法，免得写成「和星历差几角秒」。
+  final bool moonScene;
+
   Map<String, Object?> toJson() => {
         'name': name,
         'ra_deg': ra,
@@ -808,6 +813,7 @@ class MovingBodySuspicion {
         'detected': detected,
         'magnitude_is_rough': magnitudeIsRough,
         'catalog_built': catalogBuilt,
+        'moon_scene': moonScene,
       };
 
   /// 从历史记录里读回来。
@@ -832,6 +838,7 @@ class MovingBodySuspicion {
         detected: json['detected'] != false,
         magnitudeIsRough: json['magnitude_is_rough'] == true,
         catalogBuilt: json['catalog_built'] as String?,
+        moonScene: json['moon_scene'] == true,
       );
 }
 

@@ -285,6 +285,8 @@ class SkyPipeline {
     void Function(PipelineProgress)? onProgress,
     String question = '',
     DateTime? moment,
+    double? observerLatitudeDegrees,
+    double? observerLongitudeDegrees,
     Future<bool> Function(SkyAnalysis analysis)? onMoonDetected,
   }) async {
     final stages = _stages;
@@ -337,6 +339,9 @@ class SkyPipeline {
       profile: scene == ShootingScene.wide
           ? StarDetectionProfile.wide
           : StarDetectionProfile.normal,
+      moment: moment,
+      observerLatitudeDegrees: observerLatitudeDegrees,
+      observerLongitudeDegrees: observerLongitudeDegrees,
     );
     // 银河/云带偶尔会亮成一大块“圆盘”。如果它大到接近半幅，先用无月面
     // 模式再跑一次星点；星点多且像星场就按星场处理，否则保留月面结论。
@@ -901,10 +906,22 @@ class SkyWorker {
     bool detectMoon = true,
     bool detectSun = false,
     StarDetectionProfile profile = StarDetectionProfile.normal,
+    DateTime? moment,
+    double? observerLatitudeDegrees,
+    double? observerLongitudeDegrees,
   }) async =>
       await _request(
         'analyze',
-        _AnalyzeRequest(bytes, exclusions, detectMoon, detectSun, profile),
+        _AnalyzeRequest(
+          bytes,
+          exclusions,
+          detectMoon,
+          detectSun,
+          profile,
+          moment,
+          observerLatitudeDegrees,
+          observerLongitudeDegrees,
+        ),
         null,
       ) as SkyAnalysis;
 
@@ -980,6 +997,9 @@ class _AnalyzeRequest {
     this.detectMoon,
     this.detectSun,
     this.profile,
+    this.moment,
+    this.observerLatitudeDegrees,
+    this.observerLongitudeDegrees,
   );
 
   final Uint8List bytes;
@@ -987,6 +1007,9 @@ class _AnalyzeRequest {
   final bool detectMoon;
   final bool detectSun;
   final StarDetectionProfile profile;
+  final DateTime? moment;
+  final double? observerLatitudeDegrees;
+  final double? observerLongitudeDegrees;
 }
 
 /// 一次本机解算请求：分析结果 + 用户给的视场先验。
@@ -1036,6 +1059,9 @@ Future<void> _skyWorkerMain(_WorkerBoot boot) async {
                 detectMoon: request.detectMoon,
                 detectSun: request.detectSun,
                 profile: request.profile,
+                moment: request.moment,
+                observerLatitudeDegrees: request.observerLatitudeDegrees,
+                observerLongitudeDegrees: request.observerLongitudeDegrees,
               ),
             ),
           );

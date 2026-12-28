@@ -357,9 +357,9 @@ enum ShootingScene {
             brightLayers: true,
           ),
         ShootingScene.deepSky => const SolveHint(
-            minFieldDegrees: 2,
+            minFieldDegrees: 0.5,
             maxFieldDegrees: 15,
-            budgetMilliseconds: 15000,
+            budgetMilliseconds: 45000,
             brightLayers: false,
           ),
         ShootingScene.narrow => const SolveHint(
@@ -632,6 +632,11 @@ class PlateSolver {
     final detections = analysis.solveCandidates.toList()
       ..sort((a, b) => b.flux.compareTo(a.flux));
     if (detections.length < _minimumDetections) return null;
+    // 分析已经判定「这不是星场」，候选又只有几十个：这些点几乎全是噪声峰
+    // 和 JPEG 块边。继续走完三层星表、再按 3×3 分块试一遍，要花两分钟以上，
+    // 最后仍然对不上（两张手机暗场样片实测各 130 s 才失败）。这条图本来
+    // 就该按「较弱的星空照片」直接出降级报告，不值得为它烧掉两分钟。
+    if (!analysis.isLikelyStarfield && detections.length < 150) return null;
 
     // 有拍摄指向就先走快路：这一步是确定性的平移投票 + 曲率拟合，不给先验
     // 时一次都不会执行。先验只影响往哪儿找，不参与最终数值——解出来的中心

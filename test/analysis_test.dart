@@ -6,6 +6,8 @@ import 'package:astrosophy/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as imglib;
 
+import 'image_fixture.dart';
+
 void main() {
   group('SkyAnalysis', () {
     test('detects a synthetic field of compact bright sources', () async {
@@ -144,6 +146,99 @@ void main() {
         () => SkyAnalysis.analyze(Uint8List.fromList([1, 2, 3, 4])),
         throwsA(isA<FormatException>()),
       );
+    });
+
+    test('烧录在底部的字幕条会被整条遮掉', () {
+      // Seestar / Dwarf 的成片底部有一条「机型 / 目标 / 时间」字幕。它比
+      // 普通水印更麻烦：字大、亮，会占据解算候选里最亮的几档。这里用一排
+      // 等间距的竖笔画模拟字幕，要求它整条进掩膜，且不留在解算候选里。
+      final image = nightSky(width: 400, height: 300);
+      scatterStars(image, count: 80, margin: 22);
+      final centres = drawTextLine(
+        image,
+        y: 280,
+        x0: 100,
+        strokes: 18,
+        spacing: 7,
+        height: 9,
+        amplitude: 210,
+      );
+      final result = SkyAnalysis.analyze(
+        Uint8List.fromList(encodePng(image)),
+      );
+
+      final bands = result.maskRegions.where(
+        (region) => region.kind == MaskKind.text && region.width == 400,
+      );
+      expect(bands, isNotEmpty, reason: '整条字幕应作为一个横带掩膜');
+      for (final x in centres) {
+        final leaked = result.solveCandidates.any(
+          (star) => (star.x - x).abs() < 2 && star.y > 268,
+        );
+        expect(leaked, isFalse, reason: 'x=$x 的字幕笔画不应进入解算候选');
+      }
+      expect(result.isLikelyStarfield, isTrue, reason: '上方星场仍然成立');
+    });
+
+    test('干净星场不会凭空多出一条字幕带', () {
+      final image = nightSky(width: 400, height: 300);
+      scatterStars(image, count: 120, margin: 22);
+      final result = SkyAnalysis.analyze(
+        Uint8List.fromList(encodePng(image)),
+      );
+      expect(
+        result.maskRegions.where((region) => region.width == 400),
+        isEmpty,
+      );
+      expect(result.isLikelyStarfield, isTrue);
+    });
+
+    test('全是亚像素噪点的暗场不被判成星空', () {
+      // 欠曝的手机夜空：背景噪声里冒出几十个三五像素的小峰。它们有核心、
+      // 也够紧凑，但宽度不到一个像素，不是点源。旧判据只数个数，会给出
+      // 0.95 的星空置信度；现在按可分辨宽度再数一遍。
+      final image = nightSky(width: 400, height: 300, level: 8, noise: 2);
+      final random = math.Random(5);
+      for (var i = 0; i < 60; i++) {
+        final x = 5 + random.nextInt(image.width - 10);
+        final y = 5 + random.nextInt(image.height - 10);
+        addGlow(image, x, y, 55);
+        addGlow(image, x + 1, y, 45);
+        addGlow(image, x, y + 1, 35);
+      }
+      final result = SkyAnalysis.analyze(
+        Uint8List.fromList(encodePng(image)),
+      );
+      expect(result.isLikelyStarfield, isFalse);
+      expect(result.starfieldConfidence, lessThan(0.45));
+    });
+
+    test('比整帧 PSF 窄一半的点源不参与解算', () {
+      SkyAnalysis withStars(List<DetectedStar> stars) => SkyAnalysis(
+            width: 400,
+            height: 300,
+            stars: stars,
+            quality: '测试',
+            background: 0,
+            noise: 0,
+            backgroundIndex: 0,
+            saturatedFraction: 0,
+            diagnostics: const [],
+            preview: Uint8List(0),
+            processedPreview: Uint8List(0),
+            fwhm: 2.4,
+            nonStarFraction: 0,
+            maskRegions: const [],
+            isLikelyStarfield: true,
+            starfieldConfidence: 1,
+            brightFlatFraction: 0,
+          );
+      final analysis = withStars(const [
+        DetectedStar(10, 10, 100, 8, 0.9, 1.0, fwhm: 0.8),
+        DetectedStar(20, 20, 100, 8, 0.9, 1.0, fwhm: 2.2),
+      ]);
+      expect(analysis.solveCandidates, hasLength(1));
+      expect(analysis.solveCandidates.single.fwhm, 2.2);
     });
 
     test('subRegion 把星点坐标平移到子图局部原点', () {

@@ -1563,6 +1563,9 @@ class _LiveSkyScreenState extends State<LiveSkyScreen> {
         bytes,
         detectMoon: true,
         profile: StarDetectionProfile.wide,
+        moment: DateTime.now().toUtc(),
+        observerLatitudeDegrees: _hasLocation ? _latitude : null,
+        observerLongitudeDegrees: _hasLocation ? _longitude : null,
       ))
           .withoutUniformTrails();
       state?.value = const _CaptureState(stage: '正在解算天区…', fraction: 0.66);
@@ -3517,4 +3520,3 @@ class _CaptureSheet extends StatelessWidget {
         ),
       );
 }
-

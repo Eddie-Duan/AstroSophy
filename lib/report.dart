@@ -102,7 +102,9 @@ Map<String, Object?> buildAgentReport(
     // 疑似运动天体。给模型的时候必须连判据和不确定度一起给：只给一个名字，
     // 模型会把它当既成事实写进解读里，而这里其实只说得出「疑似」。
     'moving_bodies': [
-      for (final entry in buildMovingBodyEntries(solve))
+      for (final entry in solve != null
+          ? buildMovingBodyEntries(solve)
+          : buildMoonBodyEntries(analysis))
         {
           'name': entry.name,
           'kind': entry.kind.name,
@@ -117,9 +119,9 @@ Map<String, Object?> buildAgentReport(
           'catalog_built': entry.catalogBuilt,
         },
     ],
-    'moving_body_caution': solve == null || solve.movingBodies.isEmpty
-        ? null
-        : movingBodyCaution,
+    'moving_body_caution': solve != null
+        ? (solve.movingBodies.isEmpty ? null : movingBodyCaution)
+        : (analysis.moonBodies.isEmpty ? null : moonBodyCaution),
     'unidentified_body_caution': solve == null ||
             !solve.movingBodies.any((body) => !body.detected)
         ? null
@@ -250,9 +252,25 @@ String buildHeadlineMarkdown(
     }
     final disc = analysis.moonDisc!;
     lines.add(t('- 月盘占画面 =={0}%==', [(disc.discAreaFraction * 100).toStringAsFixed(2)]));
+    final moonBodies = buildMoonBodyEntries(analysis);
+    if (moonBodies.isNotEmpty) {
+      lines.add('');
+      lines.add(t('**月旁核对（按月盘定角距）**'));
+      for (final body in moonBodies) {
+        lines.add(t('- =={0}==（{1}），{2}', [
+          body.name,
+          t(body.kind.label),
+          body.separationLabel,
+        ]));
+      }
+    }
     if (moonFacts.caution != null) {
       lines.add('');
       lines.add('> ${moonFacts.caution}');
+    }
+    if (moonBodies.isNotEmpty) {
+      lines.add('');
+      lines.add('> $moonBodyCaution');
     }
     return lines.join('\n');
   }
@@ -451,7 +469,9 @@ ObservationRecord buildObservationRecord(
     advice: buildAdvice(analysis, solve, moon: moon),
     magnitudes: magnitudes,
     deepSky: buildDeepSkyEntries(solve),
-    movingBodies: buildMovingBodyEntries(solve),
+    movingBodies: solve != null
+        ? buildMovingBodyEntries(solve)
+        : buildMoonBodyEntries(analysis),
   );
 }
 
@@ -999,6 +1019,7 @@ class MovingBodyEntry {
     this.detected = true,
     this.magnitudeIsRough = false,
     this.catalogBuilt,
+    this.moonScene = false,
   });
 
   final String name;
@@ -1020,9 +1041,15 @@ class MovingBodyEntry {
   /// 内置小天体表的构建日期。
   final String? catalogBuilt;
 
+  /// 是不是月面照片里按月盘尺度核对上的（没有星点 WCS，误差比星场路径大）。
+  final bool moonScene;
+
   /// 「和星历位置差 42″」。
   String get separationLabel {
     final seconds = separationArcsec;
+    if (moonScene) {
+      return t('按月盘尺度和亮面方向核对，偏差约 {0}″', [seconds.round()]);
+    }
     if (seconds < movingBodyCoincidenceArcsec) return t('和星历位置几乎重合');
     return t('和星历位置差 {0}″', [seconds.round()]);
   }
@@ -1079,6 +1106,10 @@ class MovingBodyEntry {
 String get movingBodyCaution =>
     t('这些是「疑似」，不是「确认」。');
 
+/// 月面照片里那几条的说明：判据完全不同，不能说成「位置对上了星点」。
+String get moonBodyCaution =>
+    t('月旁核对：这是用拍摄时刻的星历、月盘半径和亮面方向做的几何核对，不是星点解算；没有观测位置时按地心月位置估算，误差可能到十几角分。只认图上确实有亮点的行星，结果仍然只是疑似。');
+
 /// 「它在画面里，但没认出来」那一条的说明。
 ///
 /// 单独一条，因为这两件事的成因完全不同：认出来是「位置对上了 ＋ 星表里没有星」，
@@ -1092,7 +1123,17 @@ String get unidentifiedBodyCaution =>
 /// 排序分两段：真的认出来的按「和星历差多少」排（差得越少，「就是它」越站得住），
 /// 没认出来的接在后面按亮度排（最亮的排前面，用户最可能问的就是它）。
 List<MovingBodyEntry> buildMovingBodyEntries(SolveResult? solve) {
-  final bodies = solve?.movingBodies;
+  return _movingBodyEntries(solve?.movingBodies);
+}
+
+/// 把月面模式下核对上的行星整理成同样的报告条目。
+List<MovingBodyEntry> buildMoonBodyEntries(SkyAnalysis analysis) {
+  return _movingBodyEntries(analysis.moonBodies);
+}
+
+List<MovingBodyEntry> _movingBodyEntries(
+  List<MovingBodySuspicion>? bodies,
+) {
   if (bodies == null || bodies.isEmpty) return const [];
   final detected = <MovingBodySuspicion>[
     for (final body in bodies)
@@ -1113,6 +1154,7 @@ List<MovingBodyEntry> buildMovingBodyEntries(SolveResult? solve) {
         detected: body.detected,
         magnitudeIsRough: body.magnitudeIsRough,
         catalogBuilt: body.catalogBuilt,
+        moonScene: body.moonScene,
       ),
   ];
 }
@@ -1137,6 +1179,19 @@ String _summary(
       buffer.write(t('没有拍摄时刻，所以算不出相名，也说不清是在盈还是在亏。'));
     }
     buffer.write(t('画面里没有可用的星场——拍月亮的时候基本拍不到别的。'));
+    final moonBodies = buildMoonBodyEntries(analysis);
+    final detected = [
+      for (final entry in moonBodies)
+        if (entry.detected) entry,
+    ];
+    if (detected.isNotEmpty) {
+      buffer.write(t('月盘外一个亮点对上了 {0} 的位置。', [
+        detected.map((entry) => t('{0}（{1}）', [entry.name, t(entry.kind.label)])).join(t('、')),
+      ]));
+      buffer.write(moonBodyCaution);
+    } else {
+      buffer.write(t('月盘外没有对上能核对的行星。'));
+    }
     return buffer.toString();
   }
   final buffer = StringBuffer();
